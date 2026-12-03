@@ -1,0 +1,38 @@
+diff --git a/node_modules/@hyperledger/caliper-fabric/lib/connector-versions/peer-gateway/PeerGateway.js b/node_modules/@hyperledger/caliper-fabric/lib/connector-versions/peer-gateway/PeerGateway.js
+index e02f199..06b0ec9 100644
+--- a/node_modules/@hyperledger/caliper-fabric/lib/connector-versions/peer-gateway/PeerGateway.js
++++ b/node_modules/@hyperledger/caliper-fabric/lib/connector-versions/peer-gateway/PeerGateway.js
+@@ -96,8 +96,10 @@ class PeerGateway extends ConnectorBase {
+      * @async
+      */
+     async getContext(roundIndex, args) {
+-        if (this.connectorConfiguration.isMutualTLS()) {
+-            throw Error('Mutual tls is not supported with the Peer Gateway Connector');
++        // Votium: TLS mutuo soportado si se indica sutOptions.clientTls (ver _createClientForPeer).
++        const sutOpts = this.connectorConfiguration.connectorConfiguration.caliper.sutOptions || {};
++        if (this.connectorConfiguration.isMutualTLS() && !sutOpts.clientTls) {
++            throw Error('Mutual tls requires caliper.sutOptions.clientTls {certPath, keyPath} with the Peer Gateway Connector');
+         }
+         if (!this.context) {
+             this.context = new FabricConnectorContext(this.workerIndex);
+@@ -417,7 +419,19 @@ class PeerGateway extends ConnectorBase {
+ 
+                 // create grpcs client with the tlsCredentials of the peer
+                 const tlsRootCert = await connectionProfileDefinition.getTlsCACertsForPeer(peer);
+-                const tlsCredentials = grpc.credentials.createSsl(Buffer.from(tlsRootCert));
++                // Votium: los peers exigen TLS mutuo (CORE_PEER_TLS_CLIENTAUTHREQUIRED=true).
++                // Si sutOptions.mutualTls y sutOptions.clientTls {certPath, keyPath} están definidos,
++                // se envía el certificado TLS de cliente, igual que hace votium-api.
++                const sutOptions = this.connectorConfiguration.connectorConfiguration.caliper.sutOptions || {};
++                let tlsCredentials;
++                if (sutOptions.mutualTls && sutOptions.clientTls) {
++                    const fs = require('fs');
++                    const clientKey = fs.readFileSync(CaliperUtils.resolvePath(sutOptions.clientTls.keyPath));
++                    const clientCert = fs.readFileSync(CaliperUtils.resolvePath(sutOptions.clientTls.certPath));
++                    tlsCredentials = grpc.credentials.createSsl(Buffer.from(tlsRootCert), clientKey, clientCert);
++                } else {
++                    tlsCredentials = grpc.credentials.createSsl(Buffer.from(tlsRootCert));
++                }
+                 client = new grpc.Client(peerEndpoint, tlsCredentials, grpcOptions);
+             } else {
+                 client = new grpc.Client(peerEndpoint, grpc.credentials.createInsecure(), grpcOptions);

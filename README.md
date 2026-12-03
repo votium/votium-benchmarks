@@ -40,16 +40,37 @@ votium-benchmarks/
 
 ```bash
 cd caliper
-npm install
-npm run bind
-cp ../.env.example ../.env   # y completar los valores
+npm ci        # instala Caliper + conector fabric-gateway y aplica patches/ (TLS mutuo)
 ```
+
+## Configuración de red
+
+`networks/votium-network.yaml` **se genera**; no se edita ni se versiona. Se construye con las
+mismas credenciales de Org1 que usa `votium-api` (Secret `fabric-writer` del namespace `backend`,
+tres JSON publicados por `votium-fabric-network/scripts/backend/export.sh`):
+
+```bash
+FABRIC_CREDENTIALS_DIR=/etc/fabric/writer npm run network   # en el pod (valor por defecto)
+FABRIC_CREDENTIALS_DIR=./crypto/org1 npm run network        # en local
+```
+
+Los PEM se escriben en `crypto/generated/` con permisos 600.
+
+### Parche de TLS mutuo
+
+Los peers exigen TLS mutuo (`CORE_PEER_TLS_CLIENTAUTHREQUIRED=true`), pero el conector
+peer-gateway de Caliper 0.6.0 no envía certificado de cliente. `patches/@hyperledger+caliper-fabric+0.6.0.patch`
+(aplicado por `patch-package` en `postinstall`) añade la opción `caliper.sutOptions.clientTls`
+y crea el canal gRPC con `createSsl(ca, key, cert)`, igual que `votium-api`.
 
 ## Ejecución
 
+Se ejecuta como un pod (Job de Kubernetes) en el namespace `backend`, para conectar al peer
+gateway de Org1 por el mismo camino que la API, sin pasar por Traefik.
+
 ```bash
 cd caliper
-npm run benchmark
+npm run benchmark   # genera la red (prebenchmark) y lanza Caliper
 ```
 
 El reporte queda en `caliper/reports/report.html`.
