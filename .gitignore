@@ -1,0 +1,26 @@
+# Dependencias
+node_modules/
+
+# Material criptográfico de la red (certificados, claves privadas): NUNCA en git
+caliper/crypto/*
+!caliper/crypto/.gitkeep
+*.pem
+*.key
+*.crt
+
+# Reportes generados por Caliper (se guardan aparte los definitivos)
+caliper/reports/*
+!caliper/reports/.gitkeep
+report.html
+caliper.log
+
+# Variables de entorno
+.env
+.env.*
+!.env.example
+
+# Sistema / editores
+.DS_Store
+*.log
+.vscode/
+.idea/
