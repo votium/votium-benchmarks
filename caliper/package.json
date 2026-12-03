@@ -7,10 +7,17 @@
     "node": ">=18 <21"
   },
   "scripts": {
-    "bind": "caliper bind --caliper-bind-sut fabric:2.4",
-    "benchmark": "caliper launch manager --caliper-workspace ./ --caliper-networkconfig networks/votium-network.yaml --caliper-benchconfig benchmarks/castvote.yaml --caliper-report-path reports/report.html --caliper-flow-only-test --caliper-fabric-gateway-enabled"
+    "postinstall": "patch-package",
+    "network": "node scripts/build-network.js",
+    "prebenchmark": "npm run network",
+    "benchmark": "caliper launch manager --caliper-workspace ./ --caliper-networkconfig networks/votium-network.yaml --caliper-benchconfig benchmarks/castvote.yaml --caliper-report-path reports/report.html --caliper-flow-only-test"
   },
   "devDependencies": {
-    "@hyperledger/caliper-cli": "0.6.0"
+    "@hyperledger/caliper-cli": "0.6.0",
+    "patch-package": "^8.0.1"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.10.3",
+    "@hyperledger/fabric-gateway": "^1.5.0"
   }
 }
