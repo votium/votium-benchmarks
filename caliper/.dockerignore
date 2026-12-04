@@ -1,0 +1,8 @@
+node_modules
+crypto
+reports
+networks/votium-network.yaml
+*.log
+.env*
+Dockerfile
+.dockerignore
