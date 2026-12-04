@@ -8,9 +8,14 @@
   },
   "scripts": {
     "postinstall": "patch-package",
+    "test": "node --test",
     "network": "node scripts/build-network.js",
-    "prebenchmark": "npm run network",
-    "benchmark": "caliper launch manager --caliper-workspace ./ --caliper-networkconfig networks/votium-network.yaml --caliper-benchconfig benchmarks/castvote.yaml --caliper-report-path reports/report.html --caliper-flow-only-test"
+    "setup": "node scripts/setup-election.js",
+    "prepare-run": "npm run network && npm run setup",
+    "prebenchmark": "npm run prepare-run",
+    "benchmark": "caliper launch manager --caliper-workspace ./ --caliper-networkconfig networks/votium-network.yaml --caliper-benchconfig benchmarks/castvote.yaml --caliper-report-path reports/castvote.html --caliper-flow-only-test",
+    "prebenchmark:smoke": "npm run prepare-run",
+    "benchmark:smoke": "caliper launch manager --caliper-workspace ./ --caliper-networkconfig networks/votium-network.yaml --caliper-benchconfig benchmarks/smoke.yaml --caliper-report-path reports/smoke.html --caliper-flow-only-test"
   },
   "devDependencies": {
     "@hyperledger/caliper-cli": "0.6.0",

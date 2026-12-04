@@ -137,6 +137,13 @@ organizations:
 `;
 
   fs.writeFileSync(OUT_FILE, yaml);
+
+  // Resumen SIN claves para scripts/setup-election.js (conexión directa con fabric-gateway).
+  fs.writeFileSync(
+    path.join(GEN_DIR, 'connection.json'),
+    `${JSON.stringify({ endpoint, hostAlias: alias || null, channel, mspId, files }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
   console.log(`build-network: ${path.relative(ROOT, OUT_FILE)} generado`);
   console.log(`  canal=${channel} msp=${mspId} peer=${endpoint}${alias ? ` alias=${alias}` : ''}`);
   console.log(`  contratos=${CONTRACTS.join(',')} identidad=${IDENTITY_NAME}`);

@@ -1,0 +1,23 @@
+# Prueba de humo: valida conexión (TLS mutuo), permisos de Org1 y firma de votos con muy poca carga.
+# Ejecutar primero, antes de castvote.yaml:  npm run benchmark:smoke
+test:
+  name: votium-smoke
+  description: 20 votos a 2 TPS y 20 lecturas. Todo debe salir con Succ = 20 y Fail = 0.
+  workers:
+    number: 1
+  rounds:
+    - label: smoke-castvote
+      txNumber: 20
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 2 }
+      workload:
+        module: workloads/castVote.js
+
+    - label: smoke-getelection
+      txNumber: 20
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 5 }
+      workload:
+        module: workloads/getElection.js
