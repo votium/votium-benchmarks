@@ -8,6 +8,9 @@ caliper/crypto/*
 *.key
 *.crt
 
+# Configuración de red generada por scripts/build-network.js (contiene rutas locales)
+caliper/networks/votium-network.yaml
+
 # Reportes generados por Caliper (se guardan aparte los definitivos)
 caliper/reports/*
 !caliper/reports/.gitkeep

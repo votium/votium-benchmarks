@@ -1,0 +1,76 @@
+# Benchmark principal: escritura (CastVote) a tasa creciente + lectura (GetElection) de referencia.
+# Requiere una elección ACTIVE preparada con "npm run setup" (crypto/election/run.json).
+#
+# Con batch.timeout=2s y max_message_count=10 (votium-fabric-network/config/network.yaml) el orderer
+# corta un bloque cada 10 tx o cada 2 s: por encima de ~5 TPS los bloques se llenan por cantidad.
+test:
+  name: votium-castvote
+  description: >-
+    Throughput y latencia de voting.CastVote (endorsement OutOf(3, Org1..Org4)) sobre la red
+    Hyperledger Fabric de Votium, comparado con la consulta elections.GetElection.
+  workers:
+    number: 4
+  rounds:
+    - label: warmup
+      description: Calentamiento (conexiones gRPC, caché de chaincode). Se descarta en el análisis.
+      txDuration: 30
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 5 }
+      workload:
+        module: workloads/castVote.js
+
+    - label: castvote-10tps
+      description: Carga baja
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 10 }
+      workload:
+        module: workloads/castVote.js
+
+    - label: castvote-25tps
+      description: Carga media
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 25 }
+      workload:
+        module: workloads/castVote.js
+
+    - label: castvote-50tps
+      description: Carga alta
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 50 }
+      workload:
+        module: workloads/castVote.js
+
+    - label: castvote-100tps
+      description: Estrés (búsqueda del punto de saturación)
+      txDuration: 60
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 100 }
+      workload:
+        module: workloads/castVote.js
+
+    - label: getelection-50tps
+      description: Lectura de referencia (evaluate, sin orderer)
+      txDuration: 30
+      rateControl:
+        type: fixed-rate
+        opts: { tps: 50 }
+      workload:
+        module: workloads/getElection.js
+
+monitors:
+  resource:
+    - module: process
+      options:
+        interval: 5
+        processes:
+          - command: node
+            arguments: caliper
+            multiOutput: avg

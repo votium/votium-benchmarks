@@ -1,0 +1,53 @@
+# Job de Caliper. No se aplica directamente: usar un overlay
+#   kubectl apply -k k8s/overlays/local   |   kubectl apply -k k8s/overlays/eks
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: caliper
+  namespace: backend
+  labels:
+    app.kubernetes.io/name: caliper
+    app.kubernetes.io/part-of: votium-benchmarks
+spec:
+  backoffLimit: 0                    # un benchmark fallido no se reintenta: crearía otra elección
+  activeDeadlineSeconds: 3600
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: caliper
+        app.kubernetes.io/part-of: votium-benchmarks
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: caliper
+          image: votium-caliper      # lo reemplaza el overlay (images:)
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: BENCHMARK
+              value: smoke           # smoke | castvote
+            - name: HOLD_SECONDS
+              value: "1800"
+            - name: FABRIC_CREDENTIALS_DIR
+              value: /etc/fabric/writer
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits:   { cpu: "2",  memory: 2Gi }
+          volumeMounts:
+            - { name: crypto, mountPath: /work/crypto }
+            - { name: reports, mountPath: /work/reports }
+            - { name: fabric-writer, mountPath: /etc/fabric/writer, readOnly: true }
+      volumes:
+        - name: crypto
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }   # claves solo en RAM
+        - name: reports
+          emptyDir: {}
+        - name: fabric-writer
+          secret:
+            secretName: fabric-writer
+            defaultMode: 0440
