@@ -221,16 +221,22 @@ kubectl wait --for=condition=Ready pod/caliper -n backend --timeout=120s
 
 ### Paso 3 — Copiar el proyecto al pod e instalar
 
-Desde la carpeta `votium-benchmarks` del bastión. Copia solo lo versionado, sin `node_modules`, claves ni reportes:
+Desde la carpeta `votium-benchmarks/caliper` (en el bastión o en tu PC). Copia solo lo versionado, sin `node_modules`, claves ni reportes:
 
 ```bash
 cd votium-benchmarks/caliper
-tar --exclude=node_modules --exclude=crypto --exclude=reports --exclude=networks/votium-network.yaml \
-    -czf - . | kubectl exec -i -n backend caliper -- tar -xzf - -C /work
+COPYFILE_DISABLE=1 tar --exclude=node_modules --exclude=crypto --exclude=reports \
+    --exclude=networks/votium-network.yaml -czf - * \
+  | kubectl exec -i -n backend caliper -- tar -xzf - -C /work --no-same-permissions --no-overwrite-dir
 
 kubectl exec -n backend caliper -- mkdir -p /work/crypto /work/reports
 kubectl exec -n backend caliper -- npm ci
 ```
+
+Sobre el comando de copia:
+- Se empaqueta `*` y no `.`: si no, el `tar` del pod intenta cambiar los permisos de `/work`, que no le pertenece, y termina con `Cannot change mode ... Operation not permitted` (exit 2), aunque los archivos sí se copien.
+- `COPYFILE_DISABLE=1` solo tiene efecto en **macOS**: evita que su `tar` añada archivos `._*` (AppleDouble) y atributos `com.apple.provenance`. En el bastión (Linux, GNU tar) no hace nada y no estorba. En Mac añade también `--no-xattrs`.
+- Comprueba que no se coló ningún `._*`: `kubectl exec -n backend caliper -- find /work -name '._*' -not -path '*/node_modules/*'` no debe mostrar nada. Si aparecen, bórralos con `-delete`: rompen `npm test` (`SyntaxError` en `test/._vote-signature.test.js`) y pueden romper la carga de workloads.
 
 `npm ci` tiene que:
 - Descargar los paquetes de npm. La NetworkPolicy `allow-egress-https-aws` permite la salida al puerto 443.
@@ -277,13 +283,20 @@ setup-election: bench-20261203153000 (...) en votium-channel
 setup-election: elección ACTIVE. crypto/election/run.json escrito
 ```
 
-Al final, en la tabla de resultados de Caliper, **las dos rondas deben tener `Succ = 20` y `Fail = 0`**. Si hay fallos, ve a [Solución de problemas](#solución-de-problemas).
+Al final, en la tabla de resultados de Caliper, **las dos rondas deben tener `Succ = 20` y `Fail = 0`**. El reporte queda **dentro del pod** en `/work/reports/smoke.html` (ver Paso 8). Si hay fallos, ve a [Solución de problemas](#solución-de-problemas).
 
 ### Paso 7 — Benchmark completo
 
 ```bash
-kubectl exec -n backend caliper -- npm run benchmark
+kubectl exec -n backend caliper -- npm run benchmark 2>&1 | tee benchmark-$(date +%Y%m%d-%H%M).log
 ```
+
+Qué se ve y dónde queda:
+- Durante cada ronda, líneas de progreso cada 5 s (`Submitted / Succ / Fail / Unfinished`). Si `Unfinished` crece sin parar, la red no da abasto a esa tasa.
+- Al terminar cada ronda, una tabla con esa ronda; al final, una **tabla resumen** de todas (Succ, Fail, Send Rate, latencias máx/mín/media, Throughput). Gracias al `tee` queda también en el `.log`, en tu máquina.
+- El reporte HTML se escribe **dentro del pod** en `/work/reports/castvote.html`; hay que sacarlo con el Paso 8 **antes** de borrar el pod.
+
+Volumen: `fixed-rate` reparte la tasa entre los 4 workers y envía sin esperar a que termine el voto anterior. 100 TPS = 100 votos por segundo durante 60 s (~6.000), no 100 a la vez. Una ejecución completa son unos 11.000 votos (calentamiento 150 + 600 + 1.500 + 3.000 + 6.000) y 1.500 lecturas.
 
 Dura unos **6 minutos**: calentamiento de 30 s, cuatro rondas de 60 s, la lectura de 30 s y el setup. Mientras tanto, puedes observar los recursos de la red:
 
@@ -322,7 +335,8 @@ Diferencias con EKS que hay que tener en cuenta:
 
 | | EKS (`votium-prod`) | Local (kind) |
 |---|---|---|
-| Arquitectura | arm64 (Graviton) | amd64 → **sin `nodeSelector` arm64** |
+| Arquitectura | arm64 (Graviton); el bastión también es Linux arm64 | la del PC (amd64, o arm64 en Mac M) → **sin `nodeSelector` arm64** |
+| Sistema desde donde se lanza | Linux (bastión) | Linux o macOS (ver nota de `tar` en el Paso 3) |
 | Peers por org | 2 | 1 |
 | NetworkPolicies | activas | desactivadas (`network_policies: false`) |
 | Credenciales | Secret `fabric-writer` vía ExternalSecret | se crea a mano desde `make backend-export-files` |
@@ -352,27 +366,49 @@ rm -rf /tmp/fabric-writer            # contiene claves privadas
 
 ### Paso L3 — Preparar `caliper-pod-local.yaml` (sin selector arm64)
 
-Tu compañero debe crear `caliper-pod-local.yaml` **copiando el YAML del [Paso 2](#paso-2--crear-el-pod-de-caliper)** con dos cambios:
-
-1. **Quitar** el bloque `nodeSelector` (`kubernetes.io/arch: arm64`). En kind los nodos son amd64 y con el selector el pod se queda en `Pending` para siempre.
-2. **Añadir** la variable `FABRIC_PEER_ENDPOINT` en `env`, porque el `connection.json` local apunta a Traefik:
+Guarda esto como `caliper-pod-local.yaml` en tu PC (por ejemplo en la raíz de `votium-benchmarks`, **sin commitearlo**). Es el pod del [Paso 2](#paso-2--crear-el-pod-de-caliper) con dos cambios: **sin** `nodeSelector` arm64 y **con** `FABRIC_PEER_ENDPOINT`, porque el `connection.json` local apunta a Traefik:
 
 ```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: caliper
+  namespace: backend
+spec:
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000 }
+  containers:
+    - name: caliper
+      image: node:20-bookworm-slim
+      command: ["sleep", "infinity"]
+      workingDir: /work
       env:
-        - name: FABRIC_CREDENTIALS_DIR
-          value: /etc/fabric/writer
-        - name: HOME
-          value: /work
-        - name: FABRIC_PEER_ENDPOINT                         # solo en local
-          value: org1-peer-gateway-svc.fabric.svc.cluster.local:7051
+        - { name: FABRIC_CREDENTIALS_DIR, value: /etc/fabric/writer }
+        - { name: HOME, value: /work }
+        - { name: FABRIC_PEER_ENDPOINT, value: org1-peer-gateway-svc.fabric.svc.cluster.local:7051 }   # solo en local
+      resources:
+        requests: { cpu: 500m, memory: 1Gi }
+        limits:   { cpu: "2",  memory: 2Gi }
+      volumeMounts:
+        - { name: work, mountPath: /work }
+        - { name: fabric-writer, mountPath: /etc/fabric/writer, readOnly: true }
+  volumes:
+    - { name: work, emptyDir: {} }
+    - { name: fabric-writer, secret: { secretName: fabric-writer, defaultMode: 0440 } }
 ```
+
+No hace falta ningún `.env`: los scripts leen las variables del entorno del proceso, y en el pod vienen de este bloque `env:`. El `.env.example` solo documenta cuáles existen.
 
 El certificado TLS del peer incluye ese nombre en su SAN, así que **no** hace falta `FABRIC_PEER_HOST_ALIAS`.
 
 ```bash
+kubectl config current-context        # debe ser kind-votium-fabric
 kubectl apply -f caliper-pod-local.yaml
 kubectl wait --for=condition=Ready pod/caliper -n backend --timeout=120s
+kubectl exec -n backend caliper -- printenv | grep FABRIC_PEER   # debe salir la variable
 ```
+
+Si cambias el YAML con el pod ya creado, **`kubectl apply` no cambia las variables de un pod en marcha**: hay que `kubectl delete pod caliper -n backend`, volver a aplicarlo y repetir la copia y el `npm ci` (el `/work` se pierde con el pod).
 
 ### Paso L4 — Ejecutar igual que en EKS
 
@@ -381,6 +417,18 @@ Los pasos [3](#paso-3--copiar-el-proyecto-al-pod-e-instalar) a [8](#paso-8--recu
 - `npm run network` muestra el endpoint `org1-peer-gateway-svc…:7051`.
 - El smoke test termina con **Succ 20 / Fail 0** en ambas rondas.
 - `npm run benchmark` llega al final y genera `reports/castvote.html` (es normal que en local fallen transacciones a 50–100 TPS).
+
+### Resultado de la validación local (4–5 de diciembre de 2026, kind en macOS)
+
+| Paso | Resultado | Incidencia |
+|---|---|---|
+| Secret `fabric-writer` y pod | OK | El primer pod se creó sin `FABRIC_PEER_ENDPOINT` (`npm run network` mostraba `org1-peer1.localho.st:443`); se recreó con el YAML de arriba |
+| Copia al pod | OK con avisos | `tar` de macOS: avisos `com.apple.provenance` y archivos `._*`; `Cannot change mode` en `/work` → comando del Paso 3 actualizado |
+| `npm test` | 5/5 | Fallaba un "sexto test" que era `test/._vote-signature.test.js`; se resolvió borrando los `._*` |
+| `npm run network` | OK | Endpoint `org1-peer-gateway-svc.fabric.svc.cluster.local:7051` |
+| Smoke test | OK, `reports/smoke.html` generado | — |
+| Benchmark completo | Falló al empezar la ronda 1: `Error: spawn ps ENOENT` | El monitor `process` de Caliper necesita `ps`, que no existe en `node:20-bookworm-slim`, y el pod no corre como root para instalarlo. **Corregido**: se quitó ese monitor de `castvote.yaml` (solo medía el propio proceso de Caliper; los recursos de la red vendrán de Prometheus). Antes de la corrección, `setup` y la conexión de los 4 workers sí funcionaron |
+| Benchmark completo (sin monitor) | _pendiente de anotar_ | |
 
 Para limpiar: `kubectl delete pod caliper -n backend` y, si se quiere borrar la red, `make down ENV=local` en `votium-fabric-network`.
 
@@ -429,7 +477,7 @@ Para el benchmark completo, cambia `BENCHMARK` a `castvote` en `k8s/base/job.yam
 ### En EKS
 
 1. Crear (una vez) un repositorio ECR `votium-caliper` en `us-east-1` y reemplazar `<ACCOUNT_ID>` en `k8s/overlays/eks/kustomization.yaml`.
-2. Construir **para arm64**, porque los nodos son Graviton:
+2. Construir **para arm64**, porque los nodos son Graviton. El bastión también es Linux arm64 (Graviton), así que si construyes ahí la imagen sale nativa y basta `docker build` + `docker push`; `buildx --platform linux/arm64` solo hace falta desde un PC amd64:
 
    ```bash
    aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com
@@ -457,6 +505,11 @@ Para el benchmark completo, cambia `BENCHMARK` a `castvote` en `k8s/base/job.yam
 | `NULLIFIER_USED` | Nullifier repetido; no debería ocurrir | Avisar: indica un fallo en `newNullifier()` |
 | `ENDORSEMENT_POLICY_FAILURE` | Menos de 3 de las orgs 1–4 tienen peers disponibles | Revisar los peers de Org1–Org4 |
 | Muchos fallos por *timeout* en las rondas altas | La red está saturada. **Es un resultado, no un error** | Anotar el TPS donde empieza; es el punto de saturación |
+| `Error: spawn ps ENOENT` al empezar la primera ronda | Un benchmark tiene `monitors: resource: - module: process`, que necesita `ps` (no está en la imagen slim) | Quitar el bloque `monitors` del benchmark. En un pod ya creado: `kubectl exec -n backend caliper -- sed -i '/^monitors:/,$d' benchmarks/castvote.yaml` |
+| `npm run network` muestra `localho.st:443` (local) | El pod no tiene `FABRIC_PEER_ENDPOINT` | `printenv` en el pod; recrear el pod con el YAML del Paso L3 |
+| `pods "caliper" not found` + `tar: Write error` | El pod no existe o `kubectl` apunta a otro clúster | `kubectl config current-context` y `kubectl get pods -n backend` |
+| `SyntaxError` en `test/._*.js` / avisos `LIBARCHIVE.xattr.com.apple.provenance` | Copia hecha desde macOS sin `COPYFILE_DISABLE=1` | Borrar `._*` en el pod (ver Paso 3) y usar el comando de copia del Paso 3 |
+| `Cannot change mode ... Operation not permitted` al copiar | `tar` intenta cambiar permisos de `/work` | Inofensivo; empaquetar `*` en vez de `.` |
 | `OOMKilled` en el pod | Falta memoria para 4 workers | Bajar `workers.number` en el benchmark o subir `limits.memory` (máximo 2Gi) |
 
 ---

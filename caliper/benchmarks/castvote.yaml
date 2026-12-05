@@ -64,13 +64,3 @@ test:
         opts: { tps: 50 }
       workload:
         module: workloads/getElection.js
-
-monitors:
-  resource:
-    - module: process
-      options:
-        interval: 5
-        processes:
-          - command: node
-            arguments: caliper
-            multiOutput: avg
