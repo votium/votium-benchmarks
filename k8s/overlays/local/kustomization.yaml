@@ -1,0 +1,19 @@
+# kind (votium-fabric-network, ENV=local): amd64, registro local, 1 peer por org.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: votium-caliper
+    newName: localhost:5000/votium-caliper
+    newTag: "0.1.0"
+patches:
+  - target: { kind: Job, name: caliper }
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          # El connection.json local apunta a Traefik (org1-peer1.localho.st:443), que dentro
+          # del clúster no resuelve. Se usa el Service interno, incluido en el SAN del peer.
+          name: FABRIC_PEER_ENDPOINT
+          value: org1-peer-gateway-svc.fabric.svc.cluster.local:7051

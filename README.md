@@ -10,11 +10,13 @@ Evaluación del rendimiento de la red blockchain de Votium. Mediante **Hyperledg
 2. [¿Dónde se instala?](#2-dónde-se-instala)
 3. [¿Por qué se instala ahí?](#3-por-qué-se-instala-ahí)
 4. [Paso a paso de la ejecución](#4-paso-a-paso-de-la-ejecución)
-5. [Solución de problemas](#solución-de-problemas)
-6. [Estructura del repositorio](#estructura)
-7. [Red bajo prueba](#red-bajo-prueba)
-8. [Detalles técnicos](#detalles-técnicos)
-9. [Seguridad](#seguridad)
+5. [Prueba en local (kind)](#5-prueba-en-local-kind)
+6. [Ejecución como Job (imagen Docker)](#6-ejecución-como-job-imagen-docker)
+7. [Solución de problemas](#solución-de-problemas)
+8. [Estructura del repositorio](#estructura)
+9. [Red bajo prueba](#red-bajo-prueba)
+10. [Detalles técnicos](#detalles-técnicos)
+11. [Seguridad](#seguridad)
 
 ---
 
@@ -312,6 +314,134 @@ Al borrar el pod desaparecen también las claves generadas (`emptyDir`). **Lo qu
 
 ---
 
+## 5. Prueba en local (kind)
+
+Sirve para **validar todo antes de gastar tiempo en AWS**: TLS mutuo, permisos de Org1, firmas, setup de la elección y que el benchmark termine. **Los números no sirven para la tesis**: en local hay 1 peer por organización, todo corre en un solo PC (amd64) y no hay red real entre nodos.
+
+Diferencias con EKS que hay que tener en cuenta:
+
+| | EKS (`votium-prod`) | Local (kind) |
+|---|---|---|
+| Arquitectura | arm64 (Graviton) | amd64 → **sin `nodeSelector` arm64** |
+| Peers por org | 2 | 1 |
+| NetworkPolicies | activas | desactivadas (`network_policies: false`) |
+| Credenciales | Secret `fabric-writer` vía ExternalSecret | se crea a mano desde `make backend-export-files` |
+| Endpoint en `connection.json` | `org1-peer-gateway-svc.fabric.svc.cluster.local:7051` | `org1-peer1.localho.st:443` (Traefik, **no resuelve dentro del clúster**) → se sobrescribe con `FABRIC_PEER_ENDPOINT` |
+
+### Paso L1 — Levantar la red Fabric local
+
+En `votium-fabric-network` (requiere Docker, kind, kubectl y jq; con bastante memoria para Docker):
+
+```bash
+make up ENV=local          # clúster kind + red Fabric + chaincodes
+kubectl config use-context kind-votium-fabric
+kubectl get pods -n fabric # todo Running antes de seguir
+```
+
+### Paso L2 — Exportar las credenciales de Org1 y crear el Secret
+
+```bash
+make backend-identities ENV=local   # si aún no existen las identidades del backend
+make backend-export-files ENV=local OUT_DIR=/tmp/fabric-writer
+# genera /tmp/fabric-writer/org1/{api-identity,client-tls,connection}.json
+
+kubectl create namespace backend --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n backend create secret generic fabric-writer --from-file=/tmp/fabric-writer/org1/
+rm -rf /tmp/fabric-writer            # contiene claves privadas
+```
+
+### Paso L3 — Preparar `caliper-pod-local.yaml` (sin selector arm64)
+
+Tu compañero debe crear `caliper-pod-local.yaml` **copiando el YAML del [Paso 2](#paso-2--crear-el-pod-de-caliper)** con dos cambios:
+
+1. **Quitar** el bloque `nodeSelector` (`kubernetes.io/arch: arm64`). En kind los nodos son amd64 y con el selector el pod se queda en `Pending` para siempre.
+2. **Añadir** la variable `FABRIC_PEER_ENDPOINT` en `env`, porque el `connection.json` local apunta a Traefik:
+
+```yaml
+      env:
+        - name: FABRIC_CREDENTIALS_DIR
+          value: /etc/fabric/writer
+        - name: HOME
+          value: /work
+        - name: FABRIC_PEER_ENDPOINT                         # solo en local
+          value: org1-peer-gateway-svc.fabric.svc.cluster.local:7051
+```
+
+El certificado TLS del peer incluye ese nombre en su SAN, así que **no** hace falta `FABRIC_PEER_HOST_ALIAS`.
+
+```bash
+kubectl apply -f caliper-pod-local.yaml
+kubectl wait --for=condition=Ready pod/caliper -n backend --timeout=120s
+```
+
+### Paso L4 — Ejecutar igual que en EKS
+
+Los pasos [3](#paso-3--copiar-el-proyecto-al-pod-e-instalar) a [8](#paso-8--recuperar-los-reportes) son idénticos (copiar, `npm ci`, `npm test`, `npm run network`, `npm run benchmark:smoke`, `npm run benchmark`, `kubectl cp`). Criterio de éxito local:
+
+- `npm run network` muestra el endpoint `org1-peer-gateway-svc…:7051`.
+- El smoke test termina con **Succ 20 / Fail 0** en ambas rondas.
+- `npm run benchmark` llega al final y genera `reports/castvote.html` (es normal que en local fallen transacciones a 50–100 TPS).
+
+Para limpiar: `kubectl delete pod caliper -n backend` y, si se quiere borrar la red, `make down ENV=local` en `votium-fabric-network`.
+
+---
+
+## 6. Ejecución como Job (imagen Docker)
+
+Alternativa al pod interactivo: el proyecto va **dentro de una imagen** (`caliper/Dockerfile`), y un **Job** de Kubernetes la ejecuta sin copiar archivos ni hacer `npm ci` en el clúster. El pod interactivo sigue siendo útil para depurar.
+
+Qué hace la imagen al arrancar (`caliper/docker/entrypoint.sh`):
+
+1. Según `BENCHMARK` ejecuta `npm run benchmark:smoke` (`smoke`, por defecto) o `npm run benchmark` (`castvote`). Ambos generan la red y crean una elección nueva antes de medir.
+2. Muestra el resultado y el `electionId` usado.
+3. Se queda vivo `HOLD_SECONDS` (1800 por defecto) para poder copiar los reportes con `kubectl cp`, ya que un pod terminado no lo permite.
+
+La imagen **no contiene credenciales** (llegan por el Secret) y las claves generadas se guardan en un `emptyDir` en memoria. `npm ci` comprueba durante el build que el parche de TLS mutuo quedó aplicado y `npm test` corre en el build.
+
+Manifiestos (Kustomize, requiere kubectl ≥ 1.21):
+
+```
+k8s/
+├── base/job.yaml               # Job común (namespace backend, Secret fabric-writer, límites)
+└── overlays/
+    ├── local/                  # kind: imagen localhost:5000, FABRIC_PEER_ENDPOINT, sin arm64
+    └── eks/                    # EKS: imagen en ECR, nodeSelector arm64
+```
+
+### En local (kind)
+
+Con el Secret ya creado ([Paso L2](#paso-l2--exportar-las-credenciales-de-org1-y-crear-el-secret)):
+
+```bash
+cd votium-benchmarks/caliper
+docker build -t localhost:5000/votium-caliper:0.1.0 .
+docker push localhost:5000/votium-caliper:0.1.0       # registro local que crea votium-fabric-network
+
+cd ..
+kubectl apply -k k8s/overlays/local
+kubectl logs -n backend -f job/caliper
+kubectl cp backend/$(kubectl get pod -n backend -l job-name=caliper -o name | cut -d/ -f2):/work/reports ./reports
+kubectl delete -k k8s/overlays/local                  # obligatorio antes de volver a lanzarlo
+```
+
+Para el benchmark completo, cambia `BENCHMARK` a `castvote` en `k8s/base/job.yaml` (o con un patch en el overlay) antes del `apply`.
+
+### En EKS
+
+1. Crear (una vez) un repositorio ECR `votium-caliper` en `us-east-1` y reemplazar `<ACCOUNT_ID>` en `k8s/overlays/eks/kustomization.yaml`.
+2. Construir **para arm64**, porque los nodos son Graviton:
+
+   ```bash
+   aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com
+   docker buildx build --platform linux/arm64 -t <ACCOUNT_ID>.dkr.ecr.us-east-1.amazonaws.com/votium-caliper:0.1.0 --push caliper/
+   ```
+
+3. Desde el bastión: `kubectl apply -k k8s/overlays/eks`, y luego los mismos `logs`, `cp` y `delete` que en local.
+
+> Verifica que el rol de los nodos de EKS puede descargar de ese repositorio ECR, y que el Job cabe en la cuota de `backend` (requests 500m / 1Gi) si `votium-api` está corriendo.
+
+---
+
 ## Solución de problemas
 
 | Síntoma | Causa probable | Qué hacer |
@@ -345,10 +475,13 @@ votium-benchmarks/
 │   │   ├── build-network.js     # genera networks/votium-network.yaml desde las credenciales de Org1
 │   │   └── setup-election.js    # crea y activa la elección de prueba en el ledger
 │   ├── patches/             # Parche de Caliper para TLS mutuo (se aplica solo en npm ci)
+│   ├── Dockerfile           # Imagen para ejecutar como Job
+│   ├── docker/entrypoint.sh #   elige smoke/castvote y espera para copiar reportes
 │   ├── test/                # Pruebas offline (npm test)
 │   ├── networks/            # votium-network.yaml GENERADO — no se versiona
 │   ├── crypto/              # Claves y certificados GENERADOS — no se versiona
 │   └── reports/             # Reportes HTML — no se versiona
+├── k8s/                     # Job de Kubernetes (Kustomize: base + overlays local/eks)
 ├── monitoring/              # Prometheus y Grafana (pendiente)
 └── docs/
 ```
